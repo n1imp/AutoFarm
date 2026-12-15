@@ -105,6 +105,33 @@ def fishing_session(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if not arguments:
+        from autofarm.gui import main as open_gui
+
+        return open_gui()
+    if getattr(sys, "frozen", False):
+        from autofarm.release_paths import ReleasePaths
+
+        ReleasePaths.current().prepare_examples()
+    if arguments[0] in ("agent", "simulate", "diagnose", "report", "foreground"):
+        from autofarm import (
+            anticheat_report,
+            fishing_agent_cli,
+            fishing_foreground,
+            fishing_live,
+            fishing_virtual,
+        )
+
+        commands = {
+            "agent": fishing_agent_cli.main,
+            "simulate": fishing_virtual.main,
+            "diagnose": fishing_live.main,
+            "report": anticheat_report.main,
+            "foreground": fishing_foreground.main,
+        }
+        return commands[arguments[0]](arguments[1:]) or 0
+
     parser = argparse.ArgumentParser(
         description="Captura visual local e simulação de ações"
     )
@@ -134,7 +161,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     fishing.add_argument("input", choices=("video", "images"))
     fishing.add_argument("paths", type=Path, nargs="+")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
 
     safety = SafetyController()
     try:

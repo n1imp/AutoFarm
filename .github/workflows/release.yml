@@ -1,0 +1,61 @@
+name: Windows release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag existente (v…)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2025
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Conferir tag
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -notlike 'v*') { throw 'Use uma tag v*.' }
+          git check-ref-format "refs/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { throw 'Tag inválida.' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.2"
+          enable-cache: true
+      - name: Validar e empacotar
+        shell: pwsh
+        run: ./scripts/build_release.ps1
+      - name: Publicar no GitHub Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $asset = 'dist/AutoFarm-Windows-x64.zip'
+          $assets = gh release view "$env:RELEASE_TAG" --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "$env:RELEASE_TAG" $asset --verify-tag --generate-notes
+          } elseif ($assets -notcontains 'AutoFarm-Windows-x64.zip') {
+            gh release upload "$env:RELEASE_TAG" $asset
+          } else {
+            Write-Host 'O pacote já está publicado nesta tag.'
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar o release.' }

@@ -11,6 +11,7 @@ __pycache__/
 /htmlcov/
 /build/
 /dist/
+*.spec
 *.egg-info/
 
 # Sess?es, evid?ncias e sa?das locais
@@ -46,3 +47,5 @@ __pycache__/
 .vscode/
 Thumbs.db
 .DS_Store
+
+.serena/

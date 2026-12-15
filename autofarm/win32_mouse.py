@@ -217,10 +217,13 @@ class Win32Mouse:
     def escape_pressed(self) -> bool:
         return bool(self._user.GetAsyncKeyState(0x1B) & 0x8000)
 
-    def pressed_buttons(self) -> tuple[str, ...]:
+    def pressed_buttons(self, *, include_middle: bool = False) -> tuple[str, ...]:
+        buttons: tuple[tuple[str, int], ...] = (("left", 1), ("right", 2))
+        if include_middle:
+            buttons += (("middle", 4),)
         return tuple(
             button
-            for button, key in (("left", 1), ("right", 2))
+            for button, key in buttons
             if self._user.GetAsyncKeyState(key) & 0x8000
         )
 
@@ -229,6 +232,16 @@ class Win32Mouse:
         if not self._user.GetCursorPos(ctypes.byref(cursor)):
             raise ctypes.WinError(ctypes.get_last_error())
         return cursor.x, cursor.y
+
+    def cursor_in_client(self) -> tuple[Point, tuple[int, int, int, int]]:
+        cursor = wintypes.POINT(*self.cursor_pos())
+        rect = wintypes.RECT()
+        if not (
+            self._user.ScreenToClient(self.hwnd, ctypes.byref(cursor))
+            and self._user.GetClientRect(self.hwnd, ctypes.byref(rect))
+        ):
+            raise OSError("Área cliente do alvo indisponível")
+        return (cursor.x, cursor.y), (rect.left, rect.top, rect.right, rect.bottom)
 
     def validate(self, point: Point | None) -> str | None:
         if (reason := self.foreground_error()) is not None:

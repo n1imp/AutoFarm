@@ -22,6 +22,7 @@ from autofarm.fishing_agent_cli import SimulationClock
 from autofarm.fishing_patterns import ALL_DETECTORS, AdaptiveFishingPerception, Detector
 from autofarm.frames import Frame, FrameSource, ScreenFrameSource
 from autofarm.models import AMBIGUOUS_FISHING_PATTERN, FishingPhase, PixelBox
+from autofarm.release_paths import example_default
 
 CONTEXT: dict[AgentState, tuple[tuple[Detector, ...], tuple[FishingPhase, ...]]] = {
     AgentState.READY: (
@@ -253,10 +254,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Diagnóstico visual de pesca com captura MSS"
     )
     parser.add_argument(
-        "--patterns", type=Path, default=Path("examples/fishing_patterns.json")
+        "--patterns", type=Path, default=example_default("fishing_patterns.json")
     )
     parser.add_argument(
-        "--config", type=Path, default=Path("examples/fishing_agent.json")
+        "--config", type=Path, default=example_default("fishing_agent.json")
     )
     parser.add_argument("--monitor", type=int, default=1)
     parser.add_argument(

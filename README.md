@@ -1,21 +1,36 @@
 ﻿# AutoFarm Fishing
 
+## Baixar e usar no Windows
+
+1. Abra [GitHub Releases](https://github.com/n1imp/AutoFarm/releases) e baixe **AutoFarm-Windows-x64.zip** nos arquivos da versão.
+2. Extraia o ZIP inteiro em uma pasta onde você possa gravar arquivos. Abra **AutoFarm.exe** e mantenha a pasta `_internal` ao lado dele. A pasta `examples/` aparece na primeira execução. Você pode editar os arquivos JSON ali e o aplicativo preserva essas edições nas próximas aberturas.
+3. Em **Primeiro Plano**, abra o Roblox e clique em **Detectar Roblox**. Confira PID, HWND e caminho do executável. Marque a declaração de sessão autorizada e operador presente e digite **CONFIRMO**.
+4. Clique em **Calibrar ponto (15s)**. Durante a contagem, volte ao Roblox, posicione o cursor no ponto de lançamento e solte os botões do mouse. Confira **X** e **Y**, clique em **Iniciar** e volte ao Roblox dentro do prazo indicado no campo de espera pelo foco.
+5. Use **Esc** com o Roblox em foco ou **Parar / Encerrar** no AutoFarm. Aguarde o resumo e o código `EXIT` antes de fechar o jogo. Se o resumo indicar `pending_release`, confira os botões físicos em uma superfície neutra antes de retomar. O log completo fica em `evidence/autofarm-continuous-YYYYMMDD-HHMMSS.jsonl`. A interface abre a pasta com um clique.
+
+Em **Outros Modos**, use **Simulação** para gerar um JSONL de ações virtuais, **Replay** para analisar um vídeo local e **Diagnóstico Visual** para capturar um número limitado de quadros do monitor. Sem um arquivo de calibração, o replay usa o centro do quadro como ponto virtual. O diagnóstico salva PNGs com o recorte selecionado em uma pasta nova.
+
+**Relatório JSONL** executa o relatório de anti-cheat. Selecione um arquivo com `case_id`, `expected_alert` e `observed_alert` em cada linha. Os logs de sessão e simulação registram seu próprio resultado no evento `summary`.
+
+## CLI e desenvolvimento com uv
+
 Automação local de um ciclo de pesca. O OpenCV reconhece sinais na área capturada pelo MSS. O controlador decide quando lançar, recolher e encerrar a tentativa. O modo em primeiro plano usa o botão esquerdo via Win32 `SendInput`. A simulação e o replay registram ações virtuais.
 
 O MVP determinístico foi homologado no desktop convencional do Windows com limitações. Houve um ensaio com 20/20 ciclos concluídos e uma sessão prolongada com 174/177 tentativas concluídas até o limite de falhas. A variante estocástica tem validação offline. Seu modo nativo é experimental e segue sem aceite operacional. [Roadmap](ROADMAP.md)
 
-## Instalação
+### Instalação
 
 Use CPython 3.11 de 64 bits e `uv`. A instalação validada usou `uv` 0.12.2. Os recursos nativos exigem Windows com sessão gráfica interativa desbloqueada. Instale Tcl/Tk para as bancadas de janela própria e seus testes. Execute os comandos na raiz.
 
 ```powershell
 uv sync --locked --python 3.11 --no-build
+uv run --locked --no-sync python -m autofarm
 New-Item -ItemType Directory -Force outputs | Out-Null
 ```
 
 A instalação usa PyPI ou os artefatos disponíveis no cache do `uv`. O [lockfile](uv.lock) fixa as versões e hashes. O runtime lê arquivos JSON locais e parâmetros da linha de comando. Ele dispensa conta de serviço, chaves de API e arquivo `.env`. As variáveis `AUTOFARM_TEST_*` são opcionais e habilitam ensaios específicos. Em instalações portáteis, as bancadas aceitam `TCL_LIBRARY` para indicar a pasta que contém `init.tcl`.
 
-## Simulação e replay
+### Simulação e replay
 
 ```powershell
 uv run --locked --no-sync python -m autofarm.fishing_agent_cli calibrate outputs/point.local.json --window 0 0 640 360 640 360 --point 320 260
@@ -34,7 +49,7 @@ Para observar uma sessão manual, use um diretório novo. Informe `--crop X Y WI
 uv run --locked --no-sync python -m autofarm.fishing_live --monitor 1 --crop 0 0 640 360 --frames 8 --output outputs/observacao-01
 ```
 
-## Execução nativa no Windows
+### Execução nativa no Windows
 
 Em um alvo autorizado e visível, obtenha o HWND da janela, o PID e o caminho do executável do processo proprietário. Preencha `$targetHwnd`, `$targetPid` e `$targetExe` com esses valores. Escolha e registre `$pointX` e `$pointY` em pixels, medidos do canto superior esquerdo da área cliente. Use o perfil explícito [fishing_foreground.json](examples/fishing_foreground.json). O perfil de simulação é recusado antes de o runtime vincular a janela.
 
@@ -48,7 +63,7 @@ Use Esc com a janela em foco ou Ctrl+C para parar. Aguarde o `summary` e confira
 
 Um alvo cooperante pode sinalizar seu próprio encerramento criando o arquivo indicado por `--close-request`. O arquivo deve começar ausente e o alvo deve manter a janela aberta até receber o resumo com `pending_release` vazio.
 
-## Estrutura e manutenção
+### Estrutura e manutenção
 
 | Caminho | Conteúdo |
 | --- | --- |
@@ -68,3 +83,13 @@ uv lock --check
 ```
 
 Em uma cópia limpa, casos com capturas de campo privadas ficam pulados. Eles rodam automaticamente quando as sessões originais correspondentes estão disponíveis em `evidence/`. Os ensaios com tela e entrada real dependem da sessão interativa e das variáveis de teste indicadas nos decoradores [dos testes](tests). O diagnóstico offline e o replay funcionam com as amostras incluídas ou com imagens geradas conforme o exemplo acima.
+
+### Gerar um release
+
+Em Windows x64, execute na raiz com `uv` disponível. O script sincroniza o grupo de dependências de release, roda as verificações e testa o executável empacotado a partir de outra pasta.
+
+```powershell
+.\scripts\build_release.ps1
+```
+
+O ZIP fica em `dist/AutoFarm-Windows-x64.zip`. O workflow **Windows release** publica o mesmo arquivo quando uma tag `v*` chega ao GitHub ou quando é acionado manualmente com uma tag existente.

@@ -29,6 +29,7 @@ from autofarm.fishing_patterns import AdaptiveFishingPerception
 from autofarm.foreground import ForegroundExecutor, Point
 from autofarm.frames import Frame
 from autofarm.models import FishingObservation, FishingPhase
+from autofarm.release_paths import example_default
 from autofarm.runtime import MonotonicClock
 from autofarm.win32_context import desktops
 from autofarm.win32_mouse import Win32Mouse
@@ -324,7 +325,12 @@ def positive_hwnd(value: str) -> int:
     return hwnd
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    publish: Callable[[dict[str, object]], None] | None = None,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hwnd", required=True, type=positive_hwnd)
     parser.add_argument("--pid", required=True, type=positive_int)
@@ -339,11 +345,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--config",
         type=Path,
-        default=Path("examples/fishing_agent.json"),
+        default=example_default("fishing_agent.json"),
         help="perfil com execution_mode='foreground' para habilitar entrada nativa",
     )
     parser.add_argument(
-        "--patterns", type=Path, default=Path("examples/fishing_patterns.json")
+        "--patterns", type=Path, default=example_default("fishing_patterns.json")
     )
     parser.add_argument("--cycles", type=positive_int, default=1)
     parser.add_argument("--timeout", type=positive_int, default=120)
@@ -361,17 +367,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if min(args.point) < 0:
         parser.error("--point exige coordenadas não negativas")
 
-    def publish(record: dict[str, object]) -> None:
+    def print_record(record: dict[str, object]) -> None:
         print(json.dumps(record, separators=(",", ":")), flush=True)
 
-    cancelled = False
+    emit = publish if publish is not None else print_record
+    interrupted = False
 
     def stop(_signal: int, _frame: object) -> None:
-        nonlocal cancelled
-        cancelled = True
+        nonlocal interrupted
+        interrupted = True
 
     def is_cancelled() -> bool:
-        return cancelled
+        return interrupted if cancelled is None else cancelled()
 
     try:
         settings = ForegroundFishingSettings.model_validate_json(
@@ -385,10 +392,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not desktop["thread_receives_input"]:
             raise OSError("O desktop da sessão não recebe entrada")
         mouse = Win32Mouse(args.hwnd, external=(args.pid, args.exe))
-        previous = signal.signal(signal.SIGINT, stop)
+        previous = signal.signal(signal.SIGINT, stop) if cancelled is None else None
         try:
             with MSS() as capture:
-                publish(
+                emit(
                     {
                         "event": "session",
                         "execution_mode": settings.execution_mode,
@@ -400,7 +407,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     }
                 )
                 if mouse.foreground_error() == "focus_lost":
-                    publish({"event": "awaiting_focus", "seconds": args.focus_wait})
+                    emit({"event": "awaiting_focus", "seconds": args.focus_wait})
                     deadline = monotonic() + args.focus_wait
                     while (
                         mouse.foreground_error() == "focus_lost"
@@ -415,7 +422,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     detector,
                     settings,
                     tuple(args.point),
-                    publish,
+                    emit,
                     cycles=args.cycles,
                     timeout=args.timeout,
                     cancelled=is_cancelled,
@@ -424,9 +431,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     custom_seed=args.seed,
                 )
         finally:
-            signal.signal(signal.SIGINT, previous)
+            if previous is not None:
+                signal.signal(signal.SIGINT, previous)
     except Exception as exc:
-        publish({"event": "error", "message": str(exc)})
+        emit({"event": "error", "message": str(exc)})
         return 1
 
 

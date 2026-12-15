@@ -12,6 +12,7 @@ dependencies = [
 
 [dependency-groups]
 dev = ["mypy>=1.15,<3", "pytest>=8,<10", "ruff>=0.11,<1", "types-psutil>=7,<9"]
+release = ["pyinstaller==6.22.3; sys_platform == 'win32' and python_version == '3.11'"]
 
 [tool.uv]
 package = false

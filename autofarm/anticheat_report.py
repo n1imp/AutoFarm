@@ -3,7 +3,7 @@
 import argparse
 import json
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 
@@ -47,10 +47,10 @@ def summarize(lines: Iterable[str]) -> dict[str, int | float | None]:
     }
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Resume decisões do anti-cheat")
     parser.add_argument("path", type=Path, help="arquivo JSONL local em UTF-8")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         with args.path.open(encoding="utf-8-sig") as lines:
             report = summarize(lines)

@@ -19,6 +19,7 @@ from autofarm.models import (
     PixelBox,
     StrictModel,
 )
+from autofarm.release_paths import ReleasePaths
 
 Pattern = Literal["ready", "charging", "perfect", "reeling", "stop", "escape"]
 Detector = Literal[
@@ -240,13 +241,14 @@ class AdaptiveFishingPerception:
             if entry.role == "candidate_template"
         }
         self._variants: dict[Pattern, list[TemplateVariant]] = {}
+        paths = ReleasePaths.current()
         for name, settings in sorted(profile.patterns.items()):
             if settings.file not in crops:
                 raise ValueError(
                     f"Referência sem proveniência de modelo: {settings.file}"
                 )
             entry = crops[settings.file]
-            image = read_image(manifest_path.parent / entry.file)
+            image = read_image(paths.manifest_asset(manifest_path, entry.file))
             height, width = image.shape[:2]
             x1, y1, x2, y2 = entry.crop_xyxy
             if (width, height) != (x2 - x1, y2 - y1):
@@ -291,7 +293,9 @@ class AdaptiveFishingPerception:
     @classmethod
     def load(cls, path: Path) -> Self:
         profile = PatternProfile.model_validate_json(path.read_bytes())
-        return cls(profile, path.parent / profile.manifest)
+        return cls(
+            profile, ReleasePaths.current().pattern_manifest(path, profile.manifest)
+        )
 
     def scan(self, frame: Frame) -> FishingObservation:
         return self.scan_profiled(frame).observation
