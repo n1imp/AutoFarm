@@ -1,0 +1,8 @@
+{
+  "target_fps": 30,
+  "monitor": 1,
+  "regions": [
+    {"name": "regiao_inferior", "x": 0.15, "y": 0.80, "width": 0.70, "height": 0.15},
+    {"name": "regiao_lateral", "x": 0.65, "y": 0.10, "width": 0.30, "height": 0.60}
+  ]
+}

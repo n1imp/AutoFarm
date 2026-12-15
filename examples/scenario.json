@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {"frame": 0, "intents": [
+      {"kind": "move", "target": "leste", "priority": 10},
+      {"kind": "move", "target": "sul", "priority": 5},
+      {"kind": "attack", "target": "alvo-simulado", "priority": 10}
+    ]},
+    {"frame": 1, "intents": [
+      {"kind": "move", "target": "norte"},
+      {"kind": "switch_weapon", "target": "slot-2", "priority": 20}
+    ]},
+    {"frame": 2, "stop": true, "intents": [
+      {"kind": "move", "target": "oeste"}
+    ]}
+  ]
+}

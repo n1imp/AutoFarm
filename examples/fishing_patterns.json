@@ -1,0 +1,40 @@
+{
+  "manifest": "../manifest.json",
+  "scales": [0.72, 0.77, 0.82, 0.87, 0.92, 0.96, 1.0, 1.04, 1.09, 1.14, 1.19, 1.24, 1.29, 1.34, 1.39],
+  "reward_search": [0.224, 0.078, 0.552, 0.435],
+  "assisted_reeling_threshold": 0.56,
+  "patterns": {
+    "charging": {
+      "file": "assets/fishing/charging.png",
+      "search": [0.45, 0.55, 0.25, 0.21],
+      "threshold": 0.70
+    },
+    "ready": {
+      "file": "assets/fishing/ready.png",
+      "feature": [0.23, 0.29, 0.74, 0.45],
+      "search": [0.25, 0.17, 0.62, 0.52],
+      "threshold": 0.65
+    },
+    "perfect": {
+      "file": "assets/fishing/perfect.png",
+      "search": [0.21, 0.21, 0.60, 0.48],
+      "threshold": 0.68
+    },
+    "reeling": {
+      "file": "assets/fishing/reeling.png",
+      "search": [0.16, 0.65, 0.66, 0.34],
+      "threshold": 0.69
+    },
+    "stop": {
+      "file": "assets/fishing/reeling_stop.png",
+      "feature": [0.11, 0.27, 0.78, 0.47],
+      "search": [0.51, 0.73, 0.47, 0.27],
+      "threshold": 0.70
+    },
+    "escape": {
+      "file": "assets/fishing/escape.png",
+      "search": [0.33, 0.79, 0.34, 0.16],
+      "threshold": 0.78
+    }
+  }
+}

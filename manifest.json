@@ -1,0 +1,118 @@
+{
+  "schema_version": 2,
+  "source": "direct screenshots provided by user",
+  "status": "reference_only_not_validated",
+  "templates": [
+    {
+      "file": "assets/fishing/charging.png",
+      "source": "evidence/pesca-fish017-r2-20261213-185554-078/frame-000000.png",
+      "source_size": [1920, 1080],
+      "crop_xyxy": [1018, 694, 1158, 732],
+      "role": "candidate_template"
+    },
+    {
+      "file": "assets/fishing/ready.png",
+      "source": "references/ready.png",
+      "source_size": [
+        1920,
+        1080
+      ],
+      "crop_xyxy": [
+        937,
+        369,
+        1189,
+        436
+      ],
+      "role": "candidate_template"
+    },
+    {
+      "file": "assets/fishing/perfect.png",
+      "source": "references/perfect.png",
+      "source_size": [
+        1920,
+        1080
+      ],
+      "crop_xyxy": [
+        777,
+        448,
+        1146,
+        523
+      ],
+      "role": "candidate_template"
+    },
+    {
+      "file": "assets/fishing/reeling.png",
+      "source": "references/reeling.png",
+      "source_size": [
+        1920,
+        1080
+      ],
+      "crop_xyxy": [
+        665,
+        876,
+        1002,
+        937
+      ],
+      "role": "candidate_template"
+    },
+    {
+      "file": "assets/fishing/reeling_stop.png",
+      "source": "references/reeling.png",
+      "source_size": [
+        1920,
+        1080
+      ],
+      "crop_xyxy": [
+        1369,
+        945,
+        1497,
+        1016
+      ],
+      "role": "candidate_template"
+    },
+    {
+      "file": "assets/fishing/escape.png",
+      "source": "evidence/pesca-sessao-01/frame-000140.png",
+      "source_size": [1920, 1080],
+      "crop_xyxy": [854, 916, 1067, 963],
+      "role": "candidate_template"
+    },
+    {
+      "file": "assets/fishing/reward_example.png",
+      "source": "references/reward.png",
+      "source_size": [
+        1917,
+        1057
+      ],
+      "crop_xyxy": [
+        694,
+        114,
+        1225,
+        463
+      ],
+      "role": "example_only"
+    },
+    {
+      "file": "assets/fishing/reward_overlay_left.png",
+      "source": "references/reward.png",
+      "source_size": [
+        1917,
+        1057
+      ],
+      "crop_xyxy": [
+        14,
+        424,
+        214,
+        662
+      ],
+      "role": "example_only"
+    }
+  ],
+  "notes": [
+    "Reward example is not a universal template. Overlay and transition are candidate signals; do not require item identity.",
+    "Coordinates in original screenshots are not a validated cast point.",
+    "PERFECT is post-release confirmation, not trigger to release.",
+    "The four original reference screenshots are from one setting.",
+    "The escape candidate comes from one frame of the first independent session."
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "execution_mode": "simulation",
+  "cast_hold_ms": 1000,
+  "bite_timeout_ms": 20000,
+  "reeling_clicks_per_second": 12,
+  "reeling_duration_ms": 12000,
+  "post_reward_delay_ms": 500,
+  "max_consecutive_failures": 3
+}
