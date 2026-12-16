@@ -204,6 +204,19 @@ class FishingController:
         self.state = AgentState.PAUSED
         return self._tick(previous, reason, actions)
 
+    def resume_foreground(
+        self, calibration: Calibration, safety: SafetyController
+    ) -> None:
+        if self.state is not AgentState.PAUSED or self.active or self._left_held:
+            raise ValueError(
+                "O controlador precisa estar pausado com o ciclo encerrado"
+            )
+        self._calibration = calibration
+        self._safety = safety
+        self._executor = SimulatedActionExecutor(safety)
+        self._restart_pending = False
+        self.state = AgentState.RECOVERY
+
     def step(
         self,
         window: WindowGeometry,

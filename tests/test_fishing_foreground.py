@@ -19,9 +19,13 @@ from mss import MSS
 from autofarm import fishing_foreground
 from autofarm.fishing_agent import FishingSettings
 from autofarm.fishing_bench import scene_images
-from autofarm.fishing_foreground import ForegroundFishingSettings, run_foreground
+from autofarm.fishing_foreground import (
+    ForegroundFishingSettings,
+    ForegroundProgress,
+    run_foreground,
+)
 from autofarm.fishing_patterns import AdaptiveFishingPerception
-from autofarm.foreground import Delivery
+from autofarm.foreground import Delivery, Point
 from autofarm.foreground_desktop import run_on_test_desktop
 from autofarm.frames import Frame
 from autofarm.models import FishingObservation, FishingPhase
@@ -175,6 +179,54 @@ def hardware() -> tuple[Mock, Mock]:
     capture = Mock()
     capture.grab.return_value = np.zeros((32, 32, 4), dtype=np.uint8)
     return mouse, capture
+
+
+def test_gui_segment_repositions_and_counts_confirmed_reward(
+    hardware: tuple[Mock, Mock],
+) -> None:
+    mouse, capture = hardware
+    mouse.cursor_pos.return_value = (500, 600)
+    phase = FishingPhase.IDLE
+
+    def send(packets: tuple[str, ...], point: Point | None) -> Delivery:
+        nonlocal phase
+        assert point == (60, 90)
+        assert packets[0] == "move"
+        phase = {
+            ("move", "left_down"): FishingPhase.CHARGING,
+            ("move", "left_up"): FishingPhase.REELING,
+            ("move", "left_down", "left_up"): FishingPhase.REWARD,
+        }[packets]
+        return Delivery(len(packets))
+
+    mouse.send.side_effect = send
+    detector = Mock()
+    detector.scan.side_effect = lambda _frame: FishingObservation(phase, "test", ())
+    records: list[dict[str, object]] = []
+    code = run_foreground(
+        mouse,
+        capture,
+        detector,
+        ForegroundFishingSettings(
+            execution_mode="foreground",
+            bite_timeout_ms=1000,
+            cast_hold_ms=20,
+        ),
+        (10, 10),
+        records.append,
+        cycles=1,
+        timeout=3,
+        cancelled=lambda: False,
+        progress=ForegroundProgress((32, 32)),
+    )
+    assert code == 0, records[-5:]
+    mouse.cursor_pos.assert_not_called()
+    assert [
+        record["completed"]
+        for record in records
+        if record["event"] == "session_progress"
+    ] == [0, 1]
+    assert records[-1]["rewards"] == {"Recompensa genérica": 1}
 
 
 @pytest.mark.parametrize("reason", ["identity_changed", "focus_lost"])

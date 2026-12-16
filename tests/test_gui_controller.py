@@ -1,13 +1,16 @@
 import sys
 from pathlib import Path
+from tkinter import ttk
+from unittest.mock import Mock
 
 import pytest
 
+from autofarm.gui import App
 from autofarm.gui_controller import (
+    ForegroundOptions,
     Target,
     client_point,
-    confirmed,
-    foreground_args,
+    foreground_options,
     unique_target,
 )
 from autofarm.release_paths import ReleasePaths
@@ -23,12 +26,32 @@ def test_target_requires_one_valid_window() -> None:
         unique_target([first, Target(3, 101, first.exe)])
 
 
-@pytest.mark.parametrize(
-    ("box", "text", "expected"),
-    [(False, "CONFIRMO", False), (True, "confirmo", False), (True, "CONFIRMO", True)],
-)
-def test_confirmation(box: bool, text: str, expected: bool) -> None:
-    assert confirmed(box, text) is expected
+def test_foreground_form_has_one_prepare_button_and_no_confirmation_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = App.__new__(App)
+    app.session_status = app.target_text = app.point_text = app.counts = app.rewards = (
+        Mock()
+    )
+    app.authorized = app.stochastic = Mock()
+    labels: list[str] = []
+    buttons = Mock(return_value=Mock())
+    monkeypatch.setattr(ttk, "Button", buttons)
+    monkeypatch.setattr(ttk, "Label", Mock(return_value=Mock()))
+    monkeypatch.setattr(ttk, "Checkbutton", Mock(return_value=Mock()))
+    monkeypatch.setattr(app, "example", str)
+    monkeypatch.setattr(
+        app, "field", lambda _page, _row, label, *_: labels.append(label)
+    )
+    app.build_foreground(Mock())
+    assert [call.kwargs["text"] for call in buttons.call_args_list] == [
+        "Preparar e iniciar",
+        "Pausar",
+        "Retomar",
+    ]
+    assert buttons.call_args_list[0].kwargs["command"] == app.start_foreground
+    assert "Espera pelo foco (s)" in labels
+    assert all("CONFIRMO" not in label for label in labels)
 
 
 def test_client_coordinates_use_exclusive_right_and_bottom() -> None:
@@ -40,16 +63,13 @@ def test_client_coordinates_use_exclusive_right_and_bottom() -> None:
             client_point(point, rect)
 
 
-def test_foreground_arguments(tmp_path: Path) -> None:
-    target = Target(123, 0xABC, tmp_path / "Roblox Player/RobloxPlayerBeta.exe")
+def test_foreground_options(tmp_path: Path) -> None:
     config = tmp_path / "my config.json"
     patterns = tmp_path / "patterns.json"
     config.touch()
     patterns.touch()
     close = tmp_path / "request stop"
-    args = foreground_args(
-        target,
-        (20, 30),
+    options = foreground_options(
         config=config,
         patterns=patterns,
         cycles="12",
@@ -59,38 +79,12 @@ def test_foreground_arguments(tmp_path: Path) -> None:
         seed="0",
         close_request=str(close),
     )
-    assert args == [
-        "--hwnd",
-        "2748",
-        "--pid",
-        "123",
-        "--exe",
-        str(target.exe),
-        "--authorized",
-        "--point",
-        "20",
-        "30",
-        "--config",
-        str(config),
-        "--patterns",
-        str(patterns),
-        "--cycles",
-        "12",
-        "--timeout",
-        "60",
-        "--focus-wait",
-        "30",
-        "--stochastic",
-        "--seed",
-        "0",
-        "--close-request",
-        str(close),
-    ]
+    assert options == ForegroundOptions(config, patterns, 12, 60, 30, True, 0, close)
     close.touch()
     with pytest.raises(ValueError, match="já existe"):
-        foreground_args(
-            target, (20, 30), config=config, patterns=patterns, close_request=str(close)
-        )
+        foreground_options(config=config, patterns=patterns, close_request=str(close))
+    with pytest.raises(ValueError, match="Espera pelo foco"):
+        foreground_options(config=config, patterns=patterns, focus_wait="0")
 
 
 def test_frozen_paths_copy_missing_examples_only(tmp_path: Path) -> None:

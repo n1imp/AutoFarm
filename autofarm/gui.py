@@ -7,32 +7,45 @@ from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
-from math import ceil
 from pathlib import Path
+from queue import SimpleQueue
 from threading import Event
-from time import monotonic
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
-from typing import Literal
+from typing import Literal, cast
 from uuid import uuid4
 
-from autofarm import fishing_foreground
 from autofarm.foreground_bench import prepare_tcl
 from autofarm.gui_controller import (
     LIMIT,
-    Target,
-    client_point,
-    confirmed,
-    detect_target,
+    SessionSignals,
     enable_dpi,
-    foreground_args,
-    revalidate_target,
+    foreground_options,
     run_other,
     run_replay,
+    run_session,
 )
 from autofarm.release_paths import ReleasePaths
 
 Browse = Literal["file", "save", "folder"]
+SESSION_STATES = {
+    "preparing": "Preparando",
+    "calibrating": "Calibrando",
+    "running": "Rodando",
+    "paused": "Pausado",
+    "stopped": "Parado",
+}
+SESSION_REASONS = {
+    "button_already_pressed": "Solte os botões do mouse antes de iniciar.",
+    "emergency": "Esc pressionado.",
+    "focus_lost": "O Roblox perdeu o foco.",
+    "focus_timeout": "O Roblox não recebeu foco dentro do prazo.",
+    "geometry_changed": "A área cliente mudou. Prepare a sessão para recalibrar.",
+    "identity_changed": "O alvo mudou. Prepare a sessão para detectá-lo novamente.",
+    "operator_pause": "Pausa solicitada.",
+    "point_outside_target": "Posicione o cursor em uma área livre do Roblox.",
+    "timeout": "O tempo limite da sessão terminou.",
+}
 
 
 class App:
@@ -41,10 +54,9 @@ class App:
         self.paths = paths
         self.evidence = paths.app / "evidence"
         self.dpi_error = dpi_error
-        self.target: Target | None = None
-        self.point: tuple[int, int] | None = None
-        self.size: tuple[int, int] | None = None
-        self.deadline: float | None = None
+        self.session: SessionSignals | None = None
+        self.session_state = "stopped"
+        self.updates: SimpleQueue[dict[str, object]] = SimpleQueue()
         self.job: Future[int] | None = None
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.stop = Event()
@@ -52,10 +64,13 @@ class App:
         self.lines: deque[str] = deque(maxlen=2000)
         self.other_buttons: list[ttk.Button] = []
         self.target_text = tk.StringVar(
-            value=dpi_error or "Detecte uma janela para começar."
+            value=dpi_error or "O alvo é detectado a cada início."
         )
         self.point_text = tk.StringVar(value="Ponto pendente.")
         self.status = tk.StringVar(value="Pronto")
+        self.session_status = tk.StringVar(value="Parado")
+        self.counts = tk.StringVar(value="Tentativas 0   ·   Pescas concluídas 0")
+        self.rewards = tk.StringVar(value="Ganhos 0")
         self.log_path = tk.StringVar()
         self.authorized = tk.BooleanVar()
         self.stochastic = tk.BooleanVar()
@@ -79,15 +94,12 @@ class App:
         ttk.Button(bar, text="Abrir pasta evidence", command=self.open_evidence).pack(
             side="right", padx=4
         )
-        self.stop_button = ttk.Button(
-            bar, text="Parar / Encerrar", command=self.request_stop
-        )
+        self.stop_button = ttk.Button(bar, text="Parar", command=self.request_stop)
         self.stop_button.pack(side="right")
         log = ttk.Entry(body, textvariable=self.log_path, state="readonly")
         log.pack(fill="x", pady=(0, 5))
         self.output = ScrolledText(body, height=9, wrap="word", state="disabled")
         self.output.pack(fill="both", expand=True)
-        self.confirmation.trace_add("write", lambda *_: self.refresh_buttons())
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.bind("<Escape>", lambda _: self.request_stop())
         self.refresh_buttons()
@@ -133,10 +145,9 @@ class App:
         return str(self.paths.resource(f"examples/{name}"))
 
     def build_foreground(self, page: ttk.Frame) -> None:
-        self.detect_button = ttk.Button(
-            page, text="Detectar Roblox", command=self.detect
+        ttk.Label(page, textvariable=self.session_status).grid(
+            row=0, column=0, sticky="w"
         )
-        self.detect_button.grid(row=0, column=0, sticky="w", pady=(0, 4))
         ttk.Label(page, textvariable=self.target_text, wraplength=600).grid(
             row=0, column=1, columnspan=2, sticky="w"
         )
@@ -146,13 +157,11 @@ class App:
             variable=self.authorized,
             command=self.refresh_buttons,
         ).grid(row=1, columnspan=3, sticky="w")
-        self.confirmation = self.field(page, 2, "Digite CONFIRMO")
-        self.calibrate_button = ttk.Button(
-            page, text="Calibrar ponto (15s)", command=self.calibrate
+        ttk.Label(page, text="Ponto na janela").grid(
+            row=2, column=0, sticky="w", pady=4
         )
-        self.calibrate_button.grid(row=3, column=0, sticky="w", pady=4)
         ttk.Label(page, textvariable=self.point_text, wraplength=600).grid(
-            row=3, column=1, columnspan=2, sticky="w"
+            row=2, column=1, columnspan=2, sticky="w"
         )
         self.config = self.field(
             page, 4, "Configuração", self.example("fishing_foreground.json"), "file"
@@ -171,12 +180,22 @@ class App:
             page, 11, "Arquivo de parada (opcional)", "", "save"
         )
         self.start_button = ttk.Button(
-            page, text="Iniciar", command=self.start_foreground
+            page, text="Preparar e iniciar", command=self.start_foreground
         )
         self.start_button.grid(row=12, column=0, sticky="w", pady=(8, 0))
+        self.pause_button = ttk.Button(page, text="Pausar", command=self.request_pause)
+        self.pause_button.grid(row=12, column=1, sticky="w", pady=(8, 0))
+        self.resume_button = ttk.Button(
+            page, text="Retomar", command=self.request_resume
+        )
+        self.resume_button.grid(row=12, column=2, sticky="w", pady=(8, 0))
         ttk.Label(
-            page, text="Depois de iniciar, volte ao Roblox. Use Esc para parar."
-        ).grid(row=12, column=1, columnspan=2, sticky="w", pady=(8, 0))
+            page, text="Para atualizar o alvo ou recalibrar, pare e prepare novamente."
+        ).grid(row=13, columnspan=3, sticky="w", pady=(4, 0))
+        ttk.Label(page, textvariable=self.counts).grid(row=14, columnspan=3, sticky="w")
+        ttk.Label(page, textvariable=self.rewards).grid(
+            row=15, columnspan=3, sticky="w"
+        )
 
     def build_other(self, tabs: ttk.Notebook) -> None:
         simulation = self.tab(tabs, "Simulação")
@@ -274,65 +293,19 @@ class App:
     def alert(self, reason: str) -> None:
         messagebox.showerror("AutoFarm", reason, parent=self.root)
 
-    def detect(self) -> None:
-        self.target = self.point = self.size = None
-        self.point_text.set("Ponto pendente.")
-        try:
-            self.target = target = detect_target()
-            self.target_text.set(
-                f"PID {target.pid}  ·  HWND {target.hwnd:#x}\nEXE {target.exe}"
-            )
-        except (OSError, ValueError) as error:
-            self.target_text.set(str(error))
-        self.refresh_buttons()
-
-    def calibrate(self) -> None:
-        self.point = self.size = None
-        self.deadline = monotonic() + 15
-        self.refresh_buttons()
-        self.countdown()
-
-    def countdown(self) -> None:
-        if self.deadline is None:
-            return
-        remaining = self.deadline - monotonic()
-        if remaining > 0:
-            self.point_text.set(
-                f"{ceil(remaining)} s · Dê foco ao Roblox e posicione o cursor."
-            )
-            self.root.after(100, self.countdown)
-            return
-        self.deadline = None
-        try:
-            assert self.target is not None
-            mouse = revalidate_target(self.target)
-            if not mouse.is_foreground():
-                raise ValueError("A janela do Roblox precisa estar em foco.")
-            point, rect = mouse.cursor_in_client()
-            valid = client_point(point, rect)
-            if not mouse.is_foreground() or mouse.pressed_buttons(include_middle=True):
-                raise ValueError(
-                    "Mantenha o foco no Roblox e solte os botões do mouse."
-                )
-            self.size = (rect[2] - rect[0], rect[3] - rect[1])
-            self.point = valid
-            self.point_text.set(f"X = {valid[0]}   Y = {valid[1]}")
-        except (OSError, ValueError) as error:
-            self.point_text.set(str(error))
-        self.refresh_buttons()
-
     def refresh_buttons(self) -> None:
-        idle = self.job is None and self.deadline is None and not self.closing
-        eligible = idle and not self.dpi_error
-        self.detect_button.configure(state="normal" if eligible else "disabled")
-        calibrate = eligible and self.target is not None
-        self.calibrate_button.configure(state="normal" if calibrate else "disabled")
-        start = (
-            calibrate
-            and self.point is not None
-            and confirmed(self.authorized.get(), self.confirmation.get())
-        )
+        idle = self.job is None and not self.closing
+        start = idle and not self.dpi_error and self.authorized.get()
         self.start_button.configure(state="normal" if start else "disabled")
+        active = self.session is not None and not self.stop.is_set()
+        self.pause_button.configure(
+            state="normal"
+            if active and self.session_state == "running"
+            else "disabled",
+        )
+        self.resume_button.configure(
+            state="normal" if active and self.session_state == "paused" else "disabled",
+        )
         self.stop_button.configure(state="disabled" if idle else "normal")
         for button in self.other_buttons:
             button.configure(state="normal" if idle else "disabled")
@@ -349,17 +322,11 @@ class App:
         return self.evidence / f"{prefix}-{timestamp}-{uuid4().hex[:8]}{suffix}"
 
     def start_foreground(self) -> None:
-        target, point, size = self.target, self.point, self.size
-        if (
-            target is None
-            or point is None
-            or not confirmed(self.authorized.get(), self.confirmation.get())
-        ):
+        authorized = self.authorized.get()
+        if self.job is not None or self.dpi_error or not authorized:
             return
         try:
-            args = foreground_args(
-                target,
-                point,
+            options = foreground_options(
                 config=Path(self.config.get()),
                 patterns=Path(self.patterns.get()),
                 cycles=self.cycles.get(),
@@ -375,11 +342,12 @@ class App:
         except (OSError, ValueError) as error:
             self.alert(str(error))
             return
-        self.confirmation.set("")
-        self.point = self.size = None
-        self.point_text.set(
-            f"X = {point[0]}   Y = {point[1]} · Recalibre para a próxima sessão."
-        )
+        signals = self.session = SessionSignals(self.stop)
+        self.target_text.set("Procurando o Roblox…")
+        self.point_text.set("Ponto pendente.")
+        self.show_counts({})
+        self.session_state = "preparing"
+        self.session_status.set(SESSION_STATES[self.session_state])
 
         def run() -> int:
             with path.open("x", encoding="utf-8", buffering=1) as log:
@@ -392,6 +360,16 @@ class App:
                         + "\n"
                     )
                     self.lines.append(line)
+                    if record.get("event") in {
+                        "session_state",
+                        "session_target",
+                        "session_point",
+                        "session_progress",
+                        "summary",
+                        "release_pending",
+                        "error",
+                    }:
+                        self.updates.put(record)
                     if not log_error:
                         try:
                             log.write(line)
@@ -402,21 +380,87 @@ class App:
                                 f"Falha ao gravar o log. Encerrando. {error}\n"
                             )
 
-                try:
-                    mouse = revalidate_target(target)
-                    if mouse.client_box()[2:] != size:
-                        raise ValueError(
-                            "A área cliente mudou. Calibre o ponto novamente."
-                        )
-                except (OSError, ValueError) as error:
-                    publish({"event": "error", "message": str(error)})
-                    return 1
-                code = fishing_foreground.main(
-                    args, cancelled=self.stop.is_set, publish=publish
-                )
+                code = run_session(options, signals, publish, authorized=authorized)
                 return 1 if log_error else code
 
-        self.start_job(run, str(path), "Sessão ativa. Mantenha o foco no Roblox.")
+        self.start_job(run, str(path), "Preparando a sessão…")
+
+    def request_resume(self) -> None:
+        if (
+            self.session is not None
+            and not self.stop.is_set()
+            and self.session_state == "paused"
+        ):
+            self.session.resume.set()
+            self.session_state = "preparing"
+            self.session_status.set(SESSION_STATES[self.session_state])
+            self.refresh_buttons()
+
+    def request_pause(self) -> None:
+        if (
+            self.session is not None
+            and not self.stop.is_set()
+            and self.session_state == "running"
+        ):
+            self.session.pause.set()
+            self.status.set("Pausa solicitada. Aguarde a soltura do mouse.")
+            self.pause_button.configure(state="disabled")
+
+    def show_counts(self, record: dict[str, object]) -> None:
+        self.counts.set(
+            f"Tentativas {record.get('attempts', 0)}   ·   "
+            f"Pescas concluídas {record.get('completed', 0)}"
+        )
+        gains = cast(dict[str, int], record.get("rewards", {}))
+        self.rewards.set(
+            "Ganhos   ·   "
+            + "  ·  ".join(f"{name} {count}" for name, count in gains.items())
+            if gains
+            else "Ganhos 0"
+        )
+
+    def show_session_update(self, record: dict[str, object]) -> None:
+        match record["event"]:
+            case "session_state":
+                self.session_state = str(record["state"])
+                self.session_status.set(SESSION_STATES[self.session_state])
+                if not self.stop.is_set():
+                    if self.session_state == "calibrating":
+                        self.point_text.set(
+                            f"{record['seconds']} s · Posicione o cursor no Roblox."
+                        )
+                    elif self.session_state == "preparing":
+                        self.status.set(
+                            f"Dê foco ao Roblox em até {record['seconds']} s."
+                        )
+                    elif self.session_state == "paused":
+                        reason = SESSION_REASONS.get(
+                            str(record["reason"]), "Sessão pausada."
+                        )
+                        self.status.set(f"{reason} Clique em Retomar para continuar.")
+                    elif self.session_state == "running":
+                        self.status.set("Rodando · Esc para parar.")
+                self.refresh_buttons()
+            case "session_target":
+                handle = cast(int, record["hwnd"])
+                self.target_text.set(
+                    f"PID {record['pid']}  ·  HWND {handle:#x}\nEXE {record['exe']}"
+                )
+            case "session_point":
+                self.point_text.set(f"X = {record['x']}   Y = {record['y']}")
+            case "session_progress":
+                self.show_counts(record)
+            case "summary":
+                self.show_counts(record)
+                terminal_reason = SESSION_REASONS.get(str(record["reason"]))
+                if terminal_reason:
+                    self.point_text.set(terminal_reason)
+                if record["pending_release"]:
+                    self.point_text.set("Soltura pendente. Confira os botões físicos.")
+            case "release_pending":
+                self.status.set("Volte ao Roblox para permitir a soltura do mouse.")
+            case "error":
+                self.point_text.set(str(record["message"]))
 
     def start_other(self, args: list[str], output: str = "") -> None:
         def run() -> int:
@@ -439,33 +483,43 @@ class App:
         self.refresh_buttons()
 
     def request_stop(self) -> None:
-        if self.deadline is not None:
-            self.deadline = None
-            self.point_text.set("Calibração cancelada.")
-            self.refresh_buttons()
         if self.job is not None:
             self.stop.set()
             self.status.set("Encerrando. Aguarde o resultado.")
+            self.refresh_buttons()
 
     def close(self) -> None:
         self.closing = True
         self.request_stop()
 
     def poll(self) -> None:
+        while not self.updates.empty():
+            self.show_session_update(self.updates.get_nowait())
         lines = []
         for _ in range(250):
             try:
                 lines.append(self.lines.popleft())
             except IndexError:
                 break
-        if self.job is not None and self.job.done() and not self.lines:
+        if (
+            self.job is not None
+            and self.job.done()
+            and not self.lines
+            and self.updates.empty()
+        ):
             try:
                 code = self.job.result()
             except Exception as error:
                 lines.append(f"Erro: {error}\n")
                 code = 1
             self.job = None
-            self.status.set(f"EXIT={code}")
+            if self.session is not None:
+                self.session = None
+                self.session_state = "stopped"
+                self.session_status.set(SESSION_STATES[self.session_state])
+                self.status.set(f"Parado · EXIT={code}")
+            else:
+                self.status.set(f"EXIT={code}")
             lines.append(f"EXIT={code}\n")
             self.refresh_buttons()
         if lines:

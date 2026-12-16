@@ -6,20 +6,31 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from ctypes import wintypes as w
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from math import ceil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from time import monotonic, sleep
 
 import psutil
+from mss import MSS
 
 from autofarm.__main__ import positive_int
 from autofarm.fishing_agent import Calibration, WindowGeometry
+from autofarm.fishing_foreground import (
+    ForegroundFishingSettings,
+    ForegroundProgress,
+    run_foreground,
+    session_counts,
+)
+from autofarm.fishing_patterns import AdaptiveFishingPerception
 from autofarm.frames import VideoFrameSource
-from autofarm.win32_context import bind
+from autofarm.win32_context import bind, desktops
 from autofarm.win32_mouse import Win32Mouse
 
 LIMIT = "2147483647"
+Publish = Callable[[dict[str, object]], None]
 
 
 @dataclass(frozen=True)
@@ -101,10 +112,6 @@ def revalidate_target(expected: Target) -> Win32Mouse:
     return expected.bind_mouse()
 
 
-def confirmed(checked: bool, text: str) -> bool:
-    return checked and text.strip() == "CONFIRMO"
-
-
 def client_point(
     point: tuple[int, int], rect: tuple[int, int, int, int]
 ) -> tuple[int, int]:
@@ -115,60 +122,288 @@ def client_point(
     return point
 
 
-def foreground_args(
-    target: Target,
-    point: tuple[int, int],
+@dataclass(frozen=True)
+class ForegroundOptions:
+    config: Path
+    patterns: Path
+    cycles: int
+    timeout: int
+    focus_wait: int
+    stochastic: bool
+    seed: int | None
+    close_request: Path | None
+
+
+def foreground_options(
     *,
     config: Path,
     patterns: Path,
     cycles: str = LIMIT,
     timeout: str = LIMIT,
     focus_wait: str = "30",
-    stochastic: bool = True,
+    stochastic: bool = False,
     seed: str = "",
     close_request: str = "",
-) -> list[str]:
+) -> ForegroundOptions:
     config, patterns = config.resolve(), patterns.resolve()
-    for path in (config, patterns):
-        if not path.is_file():
-            raise ValueError(f"Arquivo não encontrado: {path}")
-    args = [
-        "--hwnd",
-        str(target.hwnd),
-        "--pid",
-        str(target.pid),
-        "--exe",
-        str(target.exe),
-        "--authorized",
-        "--point",
-        str(point[0]),
-        str(point[1]),
-        "--config",
-        str(config),
-        "--patterns",
-        str(patterns),
-    ]
-    for flag, value in (
-        ("--cycles", cycles),
-        ("--timeout", timeout),
-        ("--focus-wait", focus_wait),
-    ):
+    for file_path in (config, patterns):
+        if not file_path.is_file():
+            raise ValueError(f"Arquivo não encontrado: {file_path}")
+
+    def limit(label: str, value: str) -> int:
         try:
-            args.extend((flag, str(positive_int(value))))
+            return positive_int(value)
         except (ValueError, argparse.ArgumentTypeError) as error:
-            raise ValueError(f"{flag} exige um número inteiro positivo.") from error
-    if stochastic:
-        args.append("--stochastic")
+            raise ValueError(f"{label} exige um número inteiro positivo.") from error
+
+    seed_value = None
     if seed.strip():
         if not stochastic:
             raise ValueError("A semente exige o perfil estocástico.")
-        args.extend(("--seed", str(int(seed))))
+        try:
+            seed_value = int(seed)
+        except ValueError as error:
+            raise ValueError("Semente exige um número inteiro.") from error
+    path = None
     if close_request.strip():
         path = Path(close_request).resolve()
         if path.exists():
             raise ValueError("O arquivo de parada já existe. Escolha um caminho novo.")
-        args.extend(("--close-request", str(path)))
-    return args
+    return ForegroundOptions(
+        config,
+        patterns,
+        limit("Limite de ciclos", cycles),
+        limit("Tempo limite", timeout),
+        limit("Espera pelo foco", focus_wait),
+        stochastic,
+        seed_value,
+        path,
+    )
+
+
+@dataclass
+class SessionSignals:
+    stop: Event
+    pause: Event = field(default_factory=Event)
+    resume: Event = field(default_factory=Event)
+
+
+class SessionInterrupted(Exception):
+    pass
+
+
+def wait_for_focus(
+    mouse: Win32Mouse,
+    seconds: float,
+    stop_reason: Callable[[], str | None],
+    *,
+    buttons_up: bool = False,
+) -> str | None:
+    deadline = monotonic() + seconds
+    while True:
+        if reason := stop_reason():
+            return reason
+        if mouse.escape_pressed():
+            return "emergency"
+        focus = mouse.foreground_error()
+        if focus is not None and focus != "focus_lost":
+            return focus
+        if focus is None and not (
+            buttons_up and mouse.pressed_buttons(include_middle=True)
+        ):
+            return None
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return "focus_timeout"
+        sleep(min(0.025, remaining))
+
+
+def calibrate_target(
+    focus_wait: int,
+    cancelled: Callable[[], bool],
+    emit: Publish,
+    *,
+    close_requested: Callable[[], bool] | None = None,
+) -> tuple[Target, Win32Mouse, tuple[int, int], tuple[int, int]]:
+    def stop_reason() -> str | None:
+        if cancelled():
+            return "cancelled"
+        if close_requested and close_requested():
+            return "target_close_requested"
+        return None
+
+    emit({"event": "session_state", "state": "preparing", "seconds": focus_wait})
+    if reason := stop_reason():
+        raise SessionInterrupted(reason)
+    target = detect_target()
+    emit(
+        {
+            "event": "session_target",
+            "pid": target.pid,
+            "hwnd": target.hwnd,
+            "exe": str(target.exe),
+        }
+    )
+    mouse = revalidate_target(target)
+    if reason := wait_for_focus(mouse, focus_wait, stop_reason):
+        raise SessionInterrupted(reason)
+    deadline = monotonic() + 15
+    previous = 0
+    while (remaining := deadline - monotonic()) > 0:
+        if reason := stop_reason() or ("emergency" if mouse.escape_pressed() else None):
+            raise SessionInterrupted(reason)
+        if reason := mouse.foreground_error():
+            raise SessionInterrupted(reason)
+        seconds = ceil(remaining)
+        if seconds != previous:
+            emit({"event": "session_state", "state": "calibrating", "seconds": seconds})
+            previous = seconds
+        sleep(min(0.1, remaining))
+    mouse = revalidate_target(target)
+    if reason := stop_reason() or ("emergency" if mouse.escape_pressed() else None):
+        raise SessionInterrupted(reason)
+    if reason := mouse.foreground_error():
+        raise SessionInterrupted(reason)
+    point, rect = mouse.cursor_in_client()
+    valid = client_point(point, rect)
+    if reason := mouse.foreground_error():
+        raise SessionInterrupted(reason)
+    if mouse.pressed_buttons(include_middle=True):
+        raise ValueError("Solte os botões do mouse para calibrar o ponto.")
+    left, top, width, height = mouse.client_box()
+    if (width, height) != (rect[2] - rect[0], rect[3] - rect[1]):
+        raise SessionInterrupted("geometry_changed")
+    if reason := mouse.validate((left + valid[0], top + valid[1])):
+        raise SessionInterrupted(reason)
+    emit({"event": "session_point", "x": valid[0], "y": valid[1]})
+    return target, mouse, valid, (width, height)
+
+
+def run_session(
+    options: ForegroundOptions,
+    signals: SessionSignals,
+    emit: Publish,
+    *,
+    authorized: bool,
+) -> int:
+    last: dict[str, object] = {
+        "frames": 0,
+        "failed": 0,
+        "aborted": 0,
+        "pending_release": (),
+        **session_counts(None),
+    }
+    code = 1
+    reason = "runtime_error"
+
+    def publish(record: dict[str, object]) -> None:
+        if record.get("event") == "summary":
+            last.update(record)
+        else:
+            emit(record)
+
+    close = options.close_request.is_file if options.close_request is not None else None
+
+    def stop_reason() -> str | None:
+        if signals.stop.is_set():
+            return "cancelled"
+        if close and close():
+            return "target_close_requested"
+        return None
+
+    try:
+        if not authorized:
+            raise ValueError("A sessão exige a declaração de autorização do operador.")
+        settings = ForegroundFishingSettings.model_validate_json(
+            options.config.read_bytes()
+        )
+        detector = AdaptiveFishingPerception.load(options.patterns)
+        if not desktops()["thread_receives_input"]:
+            raise OSError("O desktop da sessão não recebe entrada.")
+        target, mouse, point, size = calibrate_target(
+            options.focus_wait, signals.stop.is_set, emit, close_requested=close
+        )
+        progress = ForegroundProgress(size)
+        emit(
+            {
+                "event": "session",
+                "execution_mode": settings.execution_mode,
+                "hwnd": target.hwnd,
+                "pid": target.pid,
+                "exe": str(target.exe),
+                "authorization_reported": authorized,
+                "cycles": options.cycles,
+            }
+        )
+        deadline = monotonic() + options.timeout
+
+        def paused_stop() -> str | None:
+            return stop_reason() or ("timeout" if monotonic() >= deadline else None)
+
+        with MSS() as capture:
+            while True:
+                code = run_foreground(
+                    mouse,
+                    capture,
+                    detector,
+                    settings,
+                    point,
+                    publish,
+                    cycles=options.cycles,
+                    timeout=max(0, deadline - monotonic()),
+                    cancelled=signals.stop.is_set,
+                    close_requested=close,
+                    stochastic_enabled=options.stochastic,
+                    custom_seed=options.seed,
+                    progress=progress,
+                    pause_requested=signals.pause.is_set,
+                )
+                reason = str(last["reason"])
+                if (
+                    reason not in ("focus_lost", "operator_pause")
+                    or last["pending_release"]
+                ):
+                    break
+                signals.pause.clear()
+                signals.resume.clear()
+                emit({**last, "event": "segment_summary"})
+                emit({"event": "session_state", "state": "paused", "reason": reason})
+                while not signals.resume.wait(0.05):
+                    if interrupted := paused_stop():
+                        raise SessionInterrupted(interrupted)
+                    if mouse.escape_pressed():
+                        raise SessionInterrupted("emergency")
+                    if mouse.foreground_error() == "identity_changed":
+                        raise SessionInterrupted("identity_changed")
+                emit(
+                    {
+                        "event": "session_state",
+                        "state": "preparing",
+                        "seconds": options.focus_wait,
+                    }
+                )
+                mouse = revalidate_target(target)
+                focus = wait_for_focus(
+                    mouse,
+                    min(options.focus_wait, max(0, deadline - monotonic())),
+                    paused_stop,
+                    buttons_up=True,
+                )
+                if focus:
+                    raise SessionInterrupted(focus)
+                mouse = revalidate_target(target)
+    except SessionInterrupted as error:
+        reason = str(error)
+        code = (
+            130 if reason in {"cancelled", "emergency", "target_close_requested"} else 1
+        )
+    except Exception as error:
+        code = 1
+        reason = "runtime_error"
+        emit({"event": "error", "message": str(error)})
+    finally:
+        emit({**last, "event": "summary", "reason": reason, "exit_code": code})
+    return code
 
 
 def run_other(args: list[str], stop: Event, emit: Callable[[str], None]) -> int:

@@ -271,7 +271,14 @@ class Win32Mouse:
 
     def send(self, packets: tuple[MousePacket, ...], point: Point | None) -> Delivery:
         if ("move" in packets or point is not None) and (
-            packets != ("move",) or point is None
+            point is None
+            or packets
+            not in (
+                ("move",),
+                ("move", "left_down"),
+                ("move", "left_up"),
+                ("move", "left_down", "left_up"),
+            )
         ):
             return Delivery(0, "invalid_move_packet")
         if any(
@@ -296,8 +303,8 @@ class Win32Mouse:
                 Input(
                     INPUT_MOUSE,
                     MouseInput(
-                        x,
-                        y,
+                        x if packet == "move" else 0,
+                        y if packet == "move" else 0,
                         0,
                         MOUSE_FLAGS[packet],
                         0,

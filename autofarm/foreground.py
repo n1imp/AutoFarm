@@ -57,10 +57,12 @@ class ForegroundExecutor:
         safety: SafetyController,
         *,
         stop_requested: Callable[[], str | None] | None = None,
+        anchor: Callable[[], Point | None] | None = None,
     ) -> None:
         self._mouse = mouse
         self._safety = safety
         self._stop_requested = stop_requested
+        self._anchor = anchor
         self._lock = Lock()
         self._held: set[Release] = set()
         self._release_attempted: set[Release] = set()
@@ -155,6 +157,7 @@ class ForegroundExecutor:
             return False
 
         packets = PACKETS[action.kind]
+        point = action.point
         if (action.kind == "position") != (action.point is not None):
             reason = "invalid_point"
         elif action.kind in ("left_up", "right_up") and action.kind not in self._held:
@@ -162,7 +165,16 @@ class ForegroundExecutor:
         elif RELEASE_FOR_PRESS.get(packets[0]) in self._held:
             reason = "already_held"
         else:
-            reason = self._mouse.validate(action.point)
+            if point is None and self._anchor is not None:
+                point = self._anchor()
+                if point is None:
+                    reason = self._stop_reason() or self._safety.stop(
+                        "geometry_changed"
+                    )
+                    self._record(action.kind, "rejected", reason=reason)
+                    return False
+                packets = ("move", *packets)
+            reason = self._mouse.validate(point)
         if (stopped := self._stop_reason()) is not None:
             self._record(action.kind, "cancelled", reason=stopped)
             return False
@@ -175,14 +187,18 @@ class ForegroundExecutor:
             self._record(action.kind, "skipped", reason="observation_changed")
             return False
 
-        delivery = self._send(packets, action.point)
+        delivery = self._send(packets, point)
         if delivery.packets == len(packets) and delivery.error is None:
             self._record(action.kind, "submitted", packets=delivery.packets)
             return True
         self._record(
             action.kind, "rejected", packets=delivery.packets, reason=delivery.error
         )
-        self._safety.stop("delivery_error")
+        self._safety.stop(
+            "focus_lost"
+            if self._anchor is not None and delivery == Delivery(0, "focus_lost")
+            else "delivery_error"
+        )
         return False
 
     def _send(self, packets: tuple[MousePacket, ...], point: Point | None) -> Delivery:
@@ -200,12 +216,22 @@ class ForegroundExecutor:
     def _cleanup(self) -> None:
         for release in sorted(self._held - self._release_attempted):
             self._request(release)
-            if (reason := self._mouse.validate(None)) is not None:
+            point = self._anchor() if self._anchor is not None else None
+            if (reason := self._mouse.validate(point)) is not None:
                 self._record(release, "cleanup_deferred", reason=reason)
                 continue
+            packets: tuple[MousePacket, ...] = (
+                (release,) if point is None else ("move", release)
+            )
             self._release_attempted.add(release)
-            delivery = self._send((release,), None)
-            if delivery.packets == 1 and delivery.error is None:
-                self._record(release, "submitted", packets=1, reason="cleanup")
+            delivery = self._send(packets, point)
+            if self._anchor is not None and delivery == Delivery(0, "focus_lost"):
+                self._release_attempted.discard(release)
+                self._record(release, "cleanup_deferred", reason=delivery.error)
+                continue
+            if delivery.packets == len(packets) and delivery.error is None:
+                self._record(
+                    release, "submitted", packets=delivery.packets, reason="cleanup"
+                )
             else:
                 self._record(release, "cleanup_rejected", reason=delivery.error)

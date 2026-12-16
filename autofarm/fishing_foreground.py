@@ -6,7 +6,7 @@ import signal
 import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import monotonic, perf_counter_ns, sleep
 from typing import Literal, cast
@@ -20,6 +20,7 @@ from autofarm.actions import SafetyController
 from autofarm.fishing import Image
 from autofarm.fishing_agent import (
     AgentState,
+    AgentTick,
     Calibration,
     FishingController,
     FishingParameters,
@@ -45,6 +46,22 @@ class ForegroundFishingSettings(FishingParameters):
     execution_mode: Literal["foreground"]
 
 
+@dataclass
+class ForegroundProgress:
+    size: Point
+    controller: FishingController | None = None
+    frames: int = 0
+
+
+def session_counts(tick: AgentTick | None) -> dict[str, object]:
+    completed = tick.completed if tick else 0
+    return {
+        "attempts": tick.cycle if tick else 0,
+        "completed": completed,
+        "rewards": {"Recompensa genérica": completed} if completed else {},
+    }
+
+
 def operator_stop(mouse: Win32Mouse, cancelled: Callable[[], bool]) -> str | None:
     if cancelled():
         return "cancelled"
@@ -67,13 +84,16 @@ def run_foreground(
     close_requested: Callable[[], bool] | None = None,
     stochastic_enabled: bool = False,
     custom_seed: int | None = None,
+    progress: ForegroundProgress | None = None,
+    pause_requested: Callable[[], bool] | None = None,
 ) -> int:
     if not isinstance(settings, ForegroundFishingSettings):
         raise ValueError("O runtime nativo exige execution_mode='foreground'")
     safety = SafetyController()
-    controller: FishingController | None = None
+    controller = progress.controller if progress is not None else None
     box: tuple[int, int, int, int] | None = None
-    frames = 0
+    screen_point: Point | None = None
+    frames = progress.frames if progress is not None else 0
     deadline = monotonic() + timeout
 
     def guard() -> str | None:
@@ -85,9 +105,26 @@ def run_foreground(
             return "geometry_changed"
         if monotonic() >= deadline:
             return "timeout"
+        if pause_requested is not None and pause_requested():
+            return "operator_pause"
         return None
 
-    executor = ForegroundExecutor(mouse, safety, stop_requested=guard)
+    def anchor() -> Point | None:
+        # Uma geometria nova invalida o ponto absoluto antigo.
+        if screen_point is not None and mouse.foreground_error() is None:
+            try:
+                if mouse.client_box() == box:
+                    return screen_point
+            except OSError:
+                pass
+        return None
+
+    executor = ForegroundExecutor(
+        mouse,
+        safety,
+        stop_requested=guard,
+        anchor=anchor if progress is not None else None,
+    )
 
     def check() -> bool:
         # Uma chamada vazia verifica a guarda e só envia solturas pendentes.
@@ -111,15 +148,23 @@ def run_foreground(
                 frame_width=width,
                 frame_height=height,
             )
-            calibration = Calibration(window=geometry, x=point[0], y=point[1])
+            calibration = (
+                Calibration(window=geometry, x=point[0], y=point[1])
+                if progress is None or (width, height) == progress.size
+                else None
+            )
             screen_point = (left + point[0], top + point[1])
-            if mouse.pressed_buttons():
+            if calibration is None:
+                safety.stop("geometry_changed")
+            elif mouse.pressed_buttons():
                 safety.stop("button_already_pressed")
-            elif (reason := mouse.validate(screen_point)) is not None:
-                safety.stop(reason)
+            elif (rejection := mouse.validate(screen_point)) is not None:
+                safety.stop(rejection)
             else:
                 clock = MonotonicClock()
-                if stochastic_enabled:
+                if controller is not None:
+                    controller.resume_foreground(calibration, safety)
+                elif stochastic_enabled:
                     from autofarm.fishing_agent import StochasticFishingController
 
                     controller = StochasticFishingController(
@@ -142,6 +187,9 @@ def run_foreground(
                 publish(
                     {"event": "calibrated", "calibration": calibration.model_dump()}
                 )
+                if progress is not None:
+                    progress.controller = controller
+                    publish({"event": "session_state", "state": "running"})
             region = {"left": left, "top": top, "width": width, "height": height}
             pending: Future[FishingObservation] | None = None
             observation: FishingObservation | None = None
@@ -186,8 +234,12 @@ def run_foreground(
                         and (not reeling or fresh.phase is not FishingPhase.REELING)
                     ):
                         fresh = None
+                    previous_counts = controller.cycle, controller.completed
                     tick = controller.step(geometry, fresh)
                     for action in tick.actions:
+                        if progress is not None and action.kind == "position":
+                            # O movimento acompanha o botão na mesma chamada SendInput.
+                            continue
                         if not executor.execute(
                             (action,),
                             submission_allowed=(
@@ -210,6 +262,11 @@ def run_foreground(
                                     break
                                 sleep(0.005)
                     publish_actions()
+                    if progress is not None and previous_counts != (
+                        tick.cycle,
+                        tick.completed,
+                    ):
+                        publish({"event": "session_progress", **session_counts(tick)})
                     if frame_ready:
                         assert observation is not None
                         publish(
@@ -278,7 +335,10 @@ def run_foreground(
                 while executor.deferred_release and monotonic() < until:
                     if mouse.foreground_error() == "identity_changed":
                         break
-                    if mouse.validate(None) is None:
+                    if (
+                        mouse.validate(anchor() if progress is not None else None)
+                        is None
+                    ):
                         executor.execute(())
                         publish_actions()
                     if executor.deferred_release:
@@ -295,20 +355,22 @@ def run_foreground(
                     }
                 )
             end = controller.stop(reason) if controller else None
-            publish(
-                {
-                    "event": "summary",
-                    "reason": reason,
-                    "frames": frames,
-                    "completed": end.completed if end else 0,
-                    "failed": end.failed if end else 0,
-                    "aborted": end.aborted if end else 0,
-                    "pending_release": executor.pending_release,
-                    "pressed_buttons": (
-                        mouse.pressed_buttons() if mouse.is_foreground() else None
-                    ),
-                }
-            )
+            summary: dict[str, object] = {
+                "event": "summary",
+                "reason": reason,
+                "frames": frames,
+                "completed": end.completed if end else 0,
+                "failed": end.failed if end else 0,
+                "aborted": end.aborted if end else 0,
+                "pending_release": executor.pending_release,
+                "pressed_buttons": (
+                    mouse.pressed_buttons() if mouse.is_foreground() else None
+                ),
+            }
+            if progress is not None:
+                progress.frames = frames
+                summary.update(session_counts(end))
+            publish(summary)
         finally:
             scans.shutdown(cancel_futures=True)
     if executor.pending_release:

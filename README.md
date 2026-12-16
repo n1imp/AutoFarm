@@ -4,9 +4,16 @@
 
 1. Abra [GitHub Releases](https://github.com/n1imp/AutoFarm/releases) e baixe **AutoFarm-Windows-x64.zip** nos arquivos da versão.
 2. Extraia o ZIP inteiro em uma pasta onde você possa gravar arquivos. Abra **AutoFarm.exe** e mantenha a pasta `_internal` ao lado dele. A pasta `examples/` aparece na primeira execução. Você pode editar os arquivos JSON ali e o aplicativo preserva essas edições nas próximas aberturas.
-3. Em **Primeiro Plano**, abra o Roblox e clique em **Detectar Roblox**. Confira PID, HWND e caminho do executável. Marque a declaração de sessão autorizada e operador presente e digite **CONFIRMO**.
-4. Clique em **Calibrar ponto (15s)**. Durante a contagem, volte ao Roblox, posicione o cursor no ponto de lançamento e solte os botões do mouse. Confira **X** e **Y**, clique em **Iniciar** e volte ao Roblox dentro do prazo indicado no campo de espera pelo foco.
-5. Use **Esc** com o Roblox em foco ou **Parar / Encerrar** no AutoFarm. Aguarde o resumo e o código `EXIT` antes de fechar o jogo. Se o resumo indicar `pending_release`, confira os botões físicos em uma superfície neutra antes de retomar. O log completo fica em `evidence/autofarm-continuous-YYYYMMDD-HHMMSS.jsonl`. A interface abre a pasta com um clique.
+3. Em **Primeiro Plano**, abra o Roblox, marque a declaração de sessão autorizada e operador presente e clique em **Preparar e iniciar**. O AutoFarm usa a configuração selecionada, procura uma única janela do Roblox e mostra PID, HWND e executável.
+4. Dê foco ao Roblox dentro do prazo em **Espera pelo foco (s)**. Durante os 15 segundos de calibração, posicione o cursor no ponto de lançamento e solte os botões do mouse. O AutoFarm valida **X** e **Y** e inicia automaticamente. Para atualizar o alvo ou recalibrar, pare e clique novamente em **Preparar e iniciar**.
+5. Use **Pausar** para interromper o ciclo atual. A perda de foco também pausa a sessão. Se a GUI pedir a soltura do mouse, retorne ao Roblox. Clique em **Retomar**, devolva o foco ao jogo dentro do prazo e aguarde o próximo sinal de pesca disponível. Os totais são preservados. O **Tempo limite** inclui as pausas após a calibração. **Esc** e **Parar** encerram a sessão.
+6. Aguarde **Parado** e o código `EXIT` antes de fechar o jogo. Se o resumo indicar `pending_release`, confira os botões físicos em uma superfície neutra antes de iniciar novamente. O log completo fica em `evidence/autofarm-continuous-YYYYMMDD-HHMMSS.jsonl`. A interface abre a pasta com um clique.
+
+O AutoFarm reposiciona o cursor no ponto calibrado no momento de cada ação. As teclas comuns e a movimentação do cursor entre ações não acionam a parada. O jogo ainda recebe os cliques no ponto calibrado enquanto a sessão estiver rodando. Use **Pausar** quando precisar clicar em outro ponto ou manter o cursor longe dele.
+
+O painel mostra as tentativas iniciadas, as pescas concluídas e os ganhos da sessão. Cada evento `reward_confirmed` representa uma pesca concluída e uma **Recompensa genérica**. O detector atual reconhece a estrutura visual do painel de recompensa e não distingue ovos, mutações, orbes ou nomes individuais. O evento `summary` do JSONL consolida `attempts`, `completed` e `rewards`.
+
+Para acrescentar categorias, registre exemplos rotulados em `references/` e `assets/fishing/`, documente a origem em `manifest.json` e valide templates ou regras dentro da região de recompensa do perfil em `examples/fishing_patterns.json`. A categoria deve ser associada ao evento de recompensa confirmada, com fallback genérico nos casos ambíguos.
 
 Em **Outros Modos**, use **Simulação** para gerar um JSONL de ações virtuais, **Replay** para analisar um vídeo local e **Diagnóstico Visual** para capturar um número limitado de quadros do monitor. Sem um arquivo de calibração, o replay usa o centro do quadro como ponto virtual. O diagnóstico salva PNGs com o recorte selecionado em uma pasta nova.
 
