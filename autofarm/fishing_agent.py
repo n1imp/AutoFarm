@@ -28,6 +28,7 @@ class FishingParameters(StrictModel):
     reeling_duration_ms: int = Field(default=12000, gt=0)
     post_reward_delay_ms: int = Field(default=500, ge=0)
     max_consecutive_failures: int = Field(default=3, gt=0)
+    continue_without_reward: bool = False
 
 
 class FishingSettings(FishingParameters):
@@ -145,6 +146,7 @@ class FishingController:
         rate = settings.reeling_clicks_per_second
         self._click_period = (NS_PER_SECOND + rate - 1) // rate
         self.cycle = self.completed = self.failed = self.aborted = 0
+        self.without_reward = 0
         self._consecutive_failures = 0
         self._left_held = False
         self._restart_pending = False
@@ -261,10 +263,17 @@ class FishingController:
             reason = reason or stopped
         return self._tick(previous, reason, actions)
 
-    def _fail(self, reason: str, *, rearm: bool = False) -> str:
+    def _fail(
+        self, reason: str, *, rearm: bool = False, without_reward: bool = False
+    ) -> str:
         self.failed += 1
-        self._consecutive_failures += 1
         self.state = AgentState.READY if rearm else AgentState.RECOVERY
+        if without_reward:
+            self.without_reward += 1
+            if self.settings.continue_without_reward:
+                self._consecutive_failures = 0
+                return reason
+        self._consecutive_failures += 1
         if self._consecutive_failures >= self.settings.max_consecutive_failures:
             self._safety.stop("failure_limit")
         return reason
@@ -392,9 +401,11 @@ class FishingController:
                     if phase is FishingPhase.RECOVERY:
                         return self._fail("minigame_escaped", rearm=True)
                     if phase is FishingPhase.IDLE:
-                        return self._fail("ready_without_reward", rearm=True)
+                        return self._fail(
+                            "ready_without_reward", rearm=True, without_reward=True
+                        )
                 if self._now >= self._deadline:
-                    return self._fail("reward_timeout")
+                    return self._fail("reward_timeout", without_reward=True)
                 if self._now >= self._click_due and (not follow_visuals or bite):
                     self._click(actions)
             case AgentState.REWARD:

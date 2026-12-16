@@ -53,11 +53,14 @@ class ForegroundProgress:
     frames: int = 0
 
 
-def session_counts(tick: AgentTick | None) -> dict[str, object]:
+def session_counts(
+    tick: AgentTick | None, without_reward: int = 0
+) -> dict[str, object]:
     completed = tick.completed if tick else 0
     return {
         "attempts": tick.cycle if tick else 0,
         "completed": completed,
+        "without_reward": without_reward,
         "rewards": {"Recompensa genérica": completed} if completed else {},
     }
 
@@ -95,6 +98,7 @@ def run_foreground(
     screen_point: Point | None = None
     frames = progress.frames if progress is not None else 0
     deadline = monotonic() + timeout
+    report_counts = progress is not None or settings.continue_without_reward
 
     def guard() -> str | None:
         if close_requested is not None and close_requested():
@@ -234,7 +238,11 @@ def run_foreground(
                         and (not reeling or fresh.phase is not FishingPhase.REELING)
                     ):
                         fresh = None
-                    previous_counts = controller.cycle, controller.completed
+                    previous_counts = (
+                        controller.cycle,
+                        controller.completed,
+                        controller.without_reward,
+                    )
                     tick = controller.step(geometry, fresh)
                     for action in tick.actions:
                         if progress is not None and action.kind == "position":
@@ -262,11 +270,26 @@ def run_foreground(
                                     break
                                 sleep(0.005)
                     publish_actions()
-                    if progress is not None and previous_counts != (
+                    missed = controller.without_reward
+                    if report_counts and missed != previous_counts[2]:
+                        publish(
+                            {
+                                "event": "attempt_without_reward",
+                                "cycle": tick.cycle,
+                                "reason": tick.reason,
+                            }
+                        )
+                    if report_counts and previous_counts != (
                         tick.cycle,
                         tick.completed,
+                        missed,
                     ):
-                        publish({"event": "session_progress", **session_counts(tick)})
+                        publish(
+                            {
+                                "event": "session_progress",
+                                **session_counts(tick, missed),
+                            }
+                        )
                     if frame_ready:
                         assert observation is not None
                         publish(
@@ -281,7 +304,10 @@ def run_foreground(
                             }
                         )
                         next_capture = perf_counter_ns() + CAPTURE_PAUSE_NS
-                    if tick.completed >= cycles:
+                    finished = tick.completed + (
+                        missed if settings.continue_without_reward else 0
+                    )
+                    if finished >= cycles:
                         safety.stop("cycle_limit")
                         break
 
@@ -369,7 +395,10 @@ def run_foreground(
             }
             if progress is not None:
                 progress.frames = frames
-                summary.update(session_counts(end))
+            if report_counts:
+                summary.update(
+                    session_counts(end, controller.without_reward if controller else 0)
+                )
             publish(summary)
         finally:
             scans.shutdown(cancel_futures=True)
@@ -397,12 +426,7 @@ def main(
     parser.add_argument("--hwnd", required=True, type=positive_hwnd)
     parser.add_argument("--pid", required=True, type=positive_int)
     parser.add_argument("--exe", required=True, type=Path)
-    parser.add_argument(
-        "--authorized",
-        required=True,
-        action="store_true",
-        help="declaração do operador sobre a autorização aplicável",
-    )
+    parser.add_argument("--authorized", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--point", required=True, type=int, nargs=2, metavar=("X", "Y"))
     parser.add_argument(
         "--config",
@@ -414,6 +438,11 @@ def main(
         "--patterns", type=Path, default=example_default("fishing_patterns.json")
     )
     parser.add_argument("--cycles", type=positive_int, default=1)
+    parser.add_argument(
+        "--continue-without-reward",
+        action="store_true",
+        help="conta tentativas sem recompensa no limite de ciclos e continua a pesca",
+    )
     parser.add_argument("--timeout", type=positive_int, default=120)
     parser.add_argument("--focus-wait", type=positive_int, default=10)
     parser.add_argument(
@@ -446,6 +475,8 @@ def main(
         settings = ForegroundFishingSettings.model_validate_json(
             args.config.read_bytes()
         )
+        if args.continue_without_reward:
+            settings = settings.model_copy(update={"continue_without_reward": True})
         if sys.platform != "win32":
             raise OSError("O runtime em primeiro plano exige Windows")
         detector = AdaptiveFishingPerception.load(args.patterns)
@@ -465,6 +496,7 @@ def main(
                         "pid": args.pid,
                         "exe": str(args.exe.resolve()),
                         "authorization_reported": args.authorized,
+                        "continue_without_reward": settings.continue_without_reward,
                         "cycles": args.cycles,
                     }
                 )

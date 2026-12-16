@@ -86,10 +86,14 @@ def test_cli_rejects_invalid_native_arguments(invalid: list[str]) -> None:
     assert error.value.code == 2
 
 
+@pytest.mark.parametrize("legacy_flag", [False, True])
+@pytest.mark.parametrize("continue_without_reward", [False, True])
 def test_cli_arms_only_the_explicit_native_profile(
     hardware: tuple[Mock, Mock],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    legacy_flag: bool,
+    continue_without_reward: bool,
 ) -> None:
     args = [
         *NATIVE_ARGS,
@@ -109,18 +113,19 @@ def test_cli_arms_only_the_explicit_native_profile(
     monkeypatch.setattr(fishing_foreground, "MSS", lambda: nullcontext(capture))
     run = Mock(return_value=0)
     monkeypatch.setattr(fishing_foreground, "run_foreground", run)
-    with pytest.raises(SystemExit) as error:
-        fishing_foreground.main([arg for arg in args if arg != "--authorized"])
-    assert error.value.code == 2
-    open_mouse.assert_not_called()
+    if not legacy_flag:
+        args.remove("--authorized")
+    if continue_without_reward:
+        args.append("--continue-without-reward")
 
     assert fishing_foreground.main(args) == 0
     open_mouse.assert_called_once_with(16, external=(42, Path("target.exe")))
     assert run.call_args.args[3].execution_mode == "foreground"
     assert run.call_args.args[3].cast_hold_ms == 1050
+    assert run.call_args.args[3].continue_without_reward is continue_without_reward
     session = json.loads(capsys.readouterr().out)
     assert session["execution_mode"] == "foreground"
-    assert session["authorization_reported"] is True
+    assert session["authorization_reported"] is legacy_flag
 
 
 def test_runtime_rejects_simulation_settings_before_using_hardware() -> None:
@@ -181,8 +186,10 @@ def hardware() -> tuple[Mock, Mock]:
     return mouse, capture
 
 
+@pytest.mark.parametrize("continue_without_reward", [False, True])
 def test_gui_segment_repositions_and_counts_confirmed_reward(
     hardware: tuple[Mock, Mock],
+    continue_without_reward: bool,
 ) -> None:
     mouse, capture = hardware
     mouse.cursor_pos.return_value = (500, 600)
@@ -211,6 +218,7 @@ def test_gui_segment_repositions_and_counts_confirmed_reward(
             execution_mode="foreground",
             bite_timeout_ms=1000,
             cast_hold_ms=20,
+            continue_without_reward=continue_without_reward,
         ),
         (10, 10),
         records.append,
@@ -227,6 +235,75 @@ def test_gui_segment_repositions_and_counts_confirmed_reward(
         if record["event"] == "session_progress"
     ] == [0, 1]
     assert records[-1]["rewards"] == {"Recompensa genérica": 1}
+    assert records[-1]["without_reward"] == 0
+
+
+@pytest.mark.parametrize("continue_without_reward", [False, True])
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_gui_segment_counts_attempts_without_reward_and_honors_cycle_limit(
+    hardware: tuple[Mock, Mock],
+    continue_without_reward: bool,
+    timed_out: bool,
+) -> None:
+    mouse, capture = hardware
+    phase = FishingPhase.IDLE
+
+    def send(packets: tuple[str, ...], _point: Point | None) -> Delivery:
+        nonlocal phase
+        phase = {
+            ("move", "left_down"): FishingPhase.CHARGING,
+            ("move", "left_up"): FishingPhase.REELING,
+            ("move", "left_down", "left_up"): (
+                FishingPhase.UNKNOWN if timed_out else FishingPhase.IDLE
+            ),
+        }[packets]
+        return Delivery(len(packets))
+
+    records: list[dict[str, object]] = []
+
+    def publish(record: dict[str, object]) -> None:
+        nonlocal phase
+        records.append(record)
+        if record["event"] == "attempt_without_reward":
+            phase = FishingPhase.IDLE
+
+    mouse.send.side_effect = send
+    detector = Mock()
+    detector.scan.side_effect = lambda _frame: FishingObservation(phase, "test", ())
+    code = run_foreground(
+        mouse,
+        capture,
+        detector,
+        ForegroundFishingSettings(
+            execution_mode="foreground",
+            bite_timeout_ms=1000,
+            cast_hold_ms=20,
+            reeling_duration_ms=150 if timed_out else 1000,
+            max_consecutive_failures=1,
+            continue_without_reward=continue_without_reward,
+        ),
+        (10, 10),
+        publish,
+        cycles=3,
+        timeout=4,
+        cancelled=lambda: False,
+        progress=ForegroundProgress((32, 32)),
+    )
+    attempts = 3 if continue_without_reward else 1
+    summary = records[-1]
+    assert code == (0 if continue_without_reward else 1)
+    assert summary["reason"] == (
+        "cycle_limit" if continue_without_reward else "failure_limit"
+    )
+    assert summary["attempts"] == summary["without_reward"] == attempts
+    assert summary["completed"] == summary["aborted"] == 0
+    assert summary["rewards"] == {}
+    misses = [
+        record for record in records if record["event"] == "attempt_without_reward"
+    ]
+    assert [record["cycle"] for record in misses] == list(range(1, attempts + 1))
+    expected = "reward_timeout" if timed_out else "ready_without_reward"
+    assert all(record["reason"] == expected for record in misses)
 
 
 @pytest.mark.parametrize("reason", ["identity_changed", "focus_lost"])

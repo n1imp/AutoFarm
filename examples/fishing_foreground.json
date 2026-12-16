@@ -1,5 +1,6 @@
 {
   "execution_mode": "foreground",
   "bite_timeout_ms": 20000,
-  "cast_hold_ms": 1050
+  "cast_hold_ms": 1050,
+  "continue_without_reward": false
 }

@@ -132,6 +132,7 @@ class ForegroundOptions:
     stochastic: bool
     seed: int | None
     close_request: Path | None
+    continue_without_reward: bool | None = None
 
 
 def foreground_options(
@@ -144,6 +145,7 @@ def foreground_options(
     stochastic: bool = False,
     seed: str = "",
     close_request: str = "",
+    continue_without_reward: bool | None = None,
 ) -> ForegroundOptions:
     config, patterns = config.resolve(), patterns.resolve()
     for file_path in (config, patterns):
@@ -178,6 +180,7 @@ def foreground_options(
         stochastic,
         seed_value,
         path,
+        continue_without_reward,
     )
 
 
@@ -283,8 +286,6 @@ def run_session(
     options: ForegroundOptions,
     signals: SessionSignals,
     emit: Publish,
-    *,
-    authorized: bool,
 ) -> int:
     last: dict[str, object] = {
         "frames": 0,
@@ -312,11 +313,13 @@ def run_session(
         return None
 
     try:
-        if not authorized:
-            raise ValueError("A sessão exige a declaração de autorização do operador.")
         settings = ForegroundFishingSettings.model_validate_json(
             options.config.read_bytes()
         )
+        if options.continue_without_reward is not None:
+            settings = settings.model_copy(
+                update={"continue_without_reward": options.continue_without_reward}
+            )
         detector = AdaptiveFishingPerception.load(options.patterns)
         if not desktops()["thread_receives_input"]:
             raise OSError("O desktop da sessão não recebe entrada.")
@@ -331,7 +334,7 @@ def run_session(
                 "hwnd": target.hwnd,
                 "pid": target.pid,
                 "exe": str(target.exe),
-                "authorization_reported": authorized,
+                "continue_without_reward": settings.continue_without_reward,
                 "cycles": options.cycles,
             }
         )

@@ -69,10 +69,12 @@ class App:
         self.point_text = tk.StringVar(value="Ponto pendente.")
         self.status = tk.StringVar(value="Pronto")
         self.session_status = tk.StringVar(value="Parado")
-        self.counts = tk.StringVar(value="Tentativas 0   ·   Pescas concluídas 0")
+        self.counts = tk.StringVar(
+            value="Tentativas 0   ·   Com recompensa 0   ·   Sem recompensa 0"
+        )
         self.rewards = tk.StringVar(value="Ganhos 0")
         self.log_path = tk.StringVar()
-        self.authorized = tk.BooleanVar()
+        self.continue_without_reward = tk.BooleanVar()
         self.stochastic = tk.BooleanVar()
 
         root.title("AutoFarm")
@@ -153,9 +155,8 @@ class App:
         )
         ttk.Checkbutton(
             page,
-            text="Sessão autorizada e operador presente",
-            variable=self.authorized,
-            command=self.refresh_buttons,
+            text="Continuar pescando mesmo sem receber recompensa",
+            variable=self.continue_without_reward,
         ).grid(row=1, columnspan=3, sticky="w")
         ttk.Label(page, text="Ponto na janela").grid(
             row=2, column=0, sticky="w", pady=4
@@ -295,7 +296,7 @@ class App:
 
     def refresh_buttons(self) -> None:
         idle = self.job is None and not self.closing
-        start = idle and not self.dpi_error and self.authorized.get()
+        start = idle and not self.dpi_error
         self.start_button.configure(state="normal" if start else "disabled")
         active = self.session is not None and not self.stop.is_set()
         self.pause_button.configure(
@@ -322,8 +323,7 @@ class App:
         return self.evidence / f"{prefix}-{timestamp}-{uuid4().hex[:8]}{suffix}"
 
     def start_foreground(self) -> None:
-        authorized = self.authorized.get()
-        if self.job is not None or self.dpi_error or not authorized:
+        if self.job is not None or self.dpi_error:
             return
         try:
             options = foreground_options(
@@ -333,6 +333,7 @@ class App:
                 timeout=self.timeout.get(),
                 focus_wait=self.focus_wait.get(),
                 stochastic=self.stochastic.get(),
+                continue_without_reward=self.continue_without_reward.get(),
                 seed=self.seed.get(),
                 close_request=self.close_request.get(),
             )
@@ -380,7 +381,7 @@ class App:
                                 f"Falha ao gravar o log. Encerrando. {error}\n"
                             )
 
-                code = run_session(options, signals, publish, authorized=authorized)
+                code = run_session(options, signals, publish)
                 return 1 if log_error else code
 
         self.start_job(run, str(path), "Preparando a sessão…")
@@ -409,7 +410,8 @@ class App:
     def show_counts(self, record: dict[str, object]) -> None:
         self.counts.set(
             f"Tentativas {record.get('attempts', 0)}   ·   "
-            f"Pescas concluídas {record.get('completed', 0)}"
+            f"Com recompensa {record.get('completed', 0)}   ·   "
+            f"Sem recompensa {record.get('without_reward', 0)}"
         )
         gains = cast(dict[str, int], record.get("rewards", {}))
         self.rewards.set(

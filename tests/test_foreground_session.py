@@ -229,7 +229,7 @@ def test_session_pauses_and_resumes_only_after_safe_release(
                 mouse.escape_pressed.return_value = True
 
     options = foreground_options(config=config, patterns=config, focus_wait="9")
-    assert run_session(options, signals, emit, authorized=True) == exit_code, events
+    assert run_session(options, signals, emit) == exit_code, events
     calib.assert_called_once()
     assert calib.call_args.args[0] == 9
     assert [event["reason"] for event in events if event["event"] == "summary"] == [
@@ -282,5 +282,6 @@ def test_resuming_preserves_counts_and_waits_for_an_idle_observation() -> None:
     assert session_counts(completed) == {
         "attempts": 3,
         "completed": 2,
+        "without_reward": 0,
         "rewards": {"Recompensa genérica": 2},
     }

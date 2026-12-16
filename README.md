@@ -4,14 +4,16 @@
 
 1. Abra [GitHub Releases](https://github.com/n1imp/AutoFarm/releases) e baixe **AutoFarm-Windows-x64.zip** nos arquivos da versão.
 2. Extraia o ZIP inteiro em uma pasta onde você possa gravar arquivos. Abra **AutoFarm.exe** e mantenha a pasta `_internal` ao lado dele. A pasta `examples/` aparece na primeira execução. Você pode editar os arquivos JSON ali e o aplicativo preserva essas edições nas próximas aberturas.
-3. Em **Primeiro Plano**, abra o Roblox, marque a declaração de sessão autorizada e operador presente e clique em **Preparar e iniciar**. O AutoFarm usa a configuração selecionada, procura uma única janela do Roblox e mostra PID, HWND e executável.
+3. Em **Primeiro Plano**, abra o Roblox e clique em **Preparar e iniciar**. O AutoFarm usa a configuração selecionada, procura uma única janela do Roblox e mostra PID, HWND e executável.
 4. Dê foco ao Roblox dentro do prazo em **Espera pelo foco (s)**. Durante os 15 segundos de calibração, posicione o cursor no ponto de lançamento e solte os botões do mouse. O AutoFarm valida **X** e **Y** e inicia automaticamente. Para atualizar o alvo ou recalibrar, pare e clique novamente em **Preparar e iniciar**.
 5. Use **Pausar** para interromper o ciclo atual. A perda de foco também pausa a sessão. Se a GUI pedir a soltura do mouse, retorne ao Roblox. Clique em **Retomar**, devolva o foco ao jogo dentro do prazo e aguarde o próximo sinal de pesca disponível. Os totais são preservados. O **Tempo limite** inclui as pausas após a calibração. **Esc** e **Parar** encerram a sessão.
 6. Aguarde **Parado** e o código `EXIT` antes de fechar o jogo. Se o resumo indicar `pending_release`, confira os botões físicos em uma superfície neutra antes de iniciar novamente. O log completo fica em `evidence/autofarm-continuous-YYYYMMDD-HHMMSS.jsonl`. A interface abre a pasta com um clique.
 
 O AutoFarm reposiciona o cursor no ponto calibrado no momento de cada ação. As teclas comuns e a movimentação do cursor entre ações não acionam a parada. O jogo ainda recebe os cliques no ponto calibrado enquanto a sessão estiver rodando. Use **Pausar** quando precisar clicar em outro ponto ou manter o cursor longe dele.
 
-O painel mostra as tentativas iniciadas, as pescas concluídas e os ganhos da sessão. Cada evento `reward_confirmed` representa uma pesca concluída e uma **Recompensa genérica**. O detector atual reconhece a estrutura visual do painel de recompensa e não distingue ovos, mutações, orbes ou nomes individuais. O evento `summary` do JSONL consolida `attempts`, `completed` e `rewards`.
+**Continuar pescando mesmo sem receber recompensa** vem desmarcada. Marcada, a opção permite seguir após o retorno à tela pronta sem recompensa ou após o prazo de recompensa. Nesses casos, a tentativa conta para o limite de ciclos e fica fora do limite de falhas consecutivas. O próximo arremesso aguarda o sinal visual de que a vara está pronta. Desmarcada, o limite de ciclos conta as pescas com recompensa confirmada e as tentativas sem recompensa seguem o tratamento de falhas do perfil. O checkbox define esse comportamento na GUI.
+
+O painel separa tentativas iniciadas, pescas com recompensa e tentativas sem recompensa. Cada `reward_confirmed` conta uma **Recompensa genérica** e cada `attempt_without_reward` informa se o jogo voltou ao estado pronto ou se o prazo expirou. O detector reconhece o painel de recompensa de forma genérica. O evento `summary` consolida `attempts`, `completed`, `without_reward` e `rewards`. O total `failed` inclui as tentativas sem recompensa.
 
 Para acrescentar categorias, registre exemplos rotulados em `references/` e `assets/fishing/`, documente a origem em `manifest.json` e valide templates ou regras dentro da região de recompensa do perfil em `examples/fishing_patterns.json`. A categoria deve ser associada ao evento de recompensa confirmada, com fallback genérico nos casos ambíguos.
 
@@ -61,10 +63,10 @@ uv run --locked --no-sync python -m autofarm.fishing_live --monitor 1 --crop 0 0
 Em um alvo autorizado e visível, obtenha o HWND da janela, o PID e o caminho do executável do processo proprietário. Preencha `$targetHwnd`, `$targetPid` e `$targetExe` com esses valores. Escolha e registre `$pointX` e `$pointY` em pixels, medidos do canto superior esquerdo da área cliente. Use o perfil explícito [fishing_foreground.json](examples/fishing_foreground.json). O perfil de simulação é recusado antes de o runtime vincular a janela.
 
 ```powershell
-uv run --locked --no-sync python -m autofarm.fishing_foreground --hwnd $targetHwnd --pid $targetPid --exe $targetExe --authorized --point $pointX $pointY --config examples/fishing_foreground.json --patterns examples/fishing_patterns.json --cycles 1
+uv run --locked --no-sync python -m autofarm.fishing_foreground --hwnd $targetHwnd --pid $targetPid --exe $targetExe --point $pointX $pointY --config examples/fishing_foreground.json --patterns examples/fishing_patterns.json --cycles 1
 ```
 
-A flag `--authorized` registra a declaração do operador. O runtime confere a identidade da janela e do processo, aguarda foco e exige que os botões estejam soltos. Perda de foco, mudança na geometria e rejeição da entrada interrompem novos envios. O perfil operacional usa 1050 ms de carga e 20 s para a fisgada.
+Use `--continue-without-reward` ou configure `"continue_without_reward": true` no perfil para ativar a continuidade pela CLI. O padrão do perfil é `false`. A flag legada `--authorized` é opcional e serve apenas ao registro de telemetria. O runtime confere a identidade da janela e do processo, aguarda foco e exige que os botões estejam soltos. Perda de foco, mudança na geometria e rejeição da entrada interrompem novos envios. O perfil operacional usa 1050 ms de carga e 20 s para a fisgada.
 
 Use Esc com a janela em foco ou Ctrl+C para parar. Aguarde o `summary` e confira `reason`, os contadores e `pending_release` antes de fechar o alvo. Se houver soltura pendente ou encerramento forçado sem resumo, mova o ponteiro para uma superfície neutra e confira os botões físicos. Pressione e solte fisicamente qualquer botão que tenha ficado pressionado. Revalide o alvo, o foco e o ponto antes de retomar. Guarde a telemetria em `outputs/`, pois ela pode incluir PID, HWND e caminho do executável.
 

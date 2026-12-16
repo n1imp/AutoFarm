@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from threading import Event
 from tkinter import ttk
 from unittest.mock import Mock
 
@@ -33,12 +34,13 @@ def test_foreground_form_has_one_prepare_button_and_no_confirmation_entry(
     app.session_status = app.target_text = app.point_text = app.counts = app.rewards = (
         Mock()
     )
-    app.authorized = app.stochastic = Mock()
+    app.continue_without_reward = app.stochastic = Mock()
     labels: list[str] = []
     buttons = Mock(return_value=Mock())
     monkeypatch.setattr(ttk, "Button", buttons)
     monkeypatch.setattr(ttk, "Label", Mock(return_value=Mock()))
-    monkeypatch.setattr(ttk, "Checkbutton", Mock(return_value=Mock()))
+    checkboxes = Mock(return_value=Mock())
+    monkeypatch.setattr(ttk, "Checkbutton", checkboxes)
     monkeypatch.setattr(app, "example", str)
     monkeypatch.setattr(
         app, "field", lambda _page, _row, label, *_: labels.append(label)
@@ -52,6 +54,19 @@ def test_foreground_form_has_one_prepare_button_and_no_confirmation_entry(
     assert buttons.call_args_list[0].kwargs["command"] == app.start_foreground
     assert "Espera pelo foco (s)" in labels
     assert all("CONFIRMO" not in label for label in labels)
+    assert [call.kwargs["text"] for call in checkboxes.call_args_list] == [
+        "Continuar pescando mesmo sem receber recompensa",
+        "Perfil estocástico (experimental)",
+    ]
+    app.job = app.session = None
+    app.closing = False
+    app.dpi_error = ""
+    app.session_state = "stopped"
+    app.other_buttons = []
+    app.stop = Event()
+    app.stop_button = Mock()
+    app.refresh_buttons()
+    buttons.return_value.configure.assert_any_call(state="normal")
 
 
 def test_client_coordinates_use_exclusive_right_and_bottom() -> None:
@@ -78,8 +93,11 @@ def test_foreground_options(tmp_path: Path) -> None:
         stochastic=True,
         seed="0",
         close_request=str(close),
+        continue_without_reward=True,
     )
-    assert options == ForegroundOptions(config, patterns, 12, 60, 30, True, 0, close)
+    assert options == ForegroundOptions(
+        config, patterns, 12, 60, 30, True, 0, close, True
+    )
     close.touch()
     with pytest.raises(ValueError, match="já existe"):
         foreground_options(config=config, patterns=patterns, close_request=str(close))
